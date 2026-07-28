@@ -1961,7 +1961,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     lastChangeMs = SystemClock.elapsedRealtime()
                 }
-                performIncrementalScan()
+                performDifferentialRefresh()
             }
         }
         

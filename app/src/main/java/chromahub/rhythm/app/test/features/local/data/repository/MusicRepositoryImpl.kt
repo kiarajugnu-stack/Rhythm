@@ -869,7 +869,7 @@ class MusicRepository(context: Context) {
         if (!shouldForceRefresh && cachedSongs == null) {
             val diskCached = loadSongsFromRoom()
             if (diskCached != null && diskCached.isNotEmpty()) {
-                if (isLibraryStale(appSettings.lastScanTimestamp.value, diskCached.size)) {
+                if (isLibraryStale(appSettings.lastScanTimestamp.value)) {
                     Log.d(TAG, "Newer files found in MediaStore, invalidating Room cache and rescanning")
                     invalidatePersistentLibraryCachesForForcedRescan()
                     shouldForceRefresh = true
@@ -903,9 +903,6 @@ class MusicRepository(context: Context) {
         )
         cachedSongs = scanned
         cacheTimestamp = System.currentTimeMillis()
-        // Persist the MediaStore song count so subsequent staleness checks can compare
-        // the current count against the count at the time of this scan.
-        saveMediaStoreCount()
         return@withContext scanned
     }
 
@@ -5958,31 +5955,10 @@ class MusicRepository(context: Context) {
      * so that isLibraryStale() can compare against it on future launches. Without this,
      * every cold start triggers a full rescan because last_scan_mediastore_count is -1.
      */
-    private fun saveMediaStoreCount() {
-        try {
-            val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
-            } else {
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            }
-            val selection = "(" + MediaStore.Audio.Media.IS_MUSIC + " = 1 OR " + MediaStore.Audio.Media.MIME_TYPE + " LIKE 'audio/%') AND " + MediaStore.Audio.Media.DURATION + " > 10000"
-            val cursor = context.contentResolver.query(
-                collection,
-                arrayOf(MediaStore.Audio.Media._ID),
-                selection,
-                null,
-                null
-            )
-            val count = cursor?.use { it.count } ?: 0
-            libraryScanPrefs.edit().putInt("last_scan_mediastore_count", count).apply()
-            Log.d(TAG, "Saved MediaStore count=$count for staleness tracking")
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to save MediaStore count", e)
-        }
-    }
 
 
-    fun isLibraryStale(lastScan: Long, cachedCount: Int): Boolean {
+
+    fun isLibraryStale(lastScan: Long): Boolean {
         try {
             if (lastScan <= 0L) return true
 
@@ -5992,38 +5968,9 @@ class MusicRepository(context: Context) {
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
             }
 
-            // 1. Get the current count of eligible audio files in MediaStore to check for additions/deletions
             val selection = "(${MediaStore.Audio.Media.IS_MUSIC} = 1 OR ${MediaStore.Audio.Media.MIME_TYPE} LIKE 'audio/%') AND ${MediaStore.Audio.Media.DURATION} > 10000"
-            val countCursor = context.contentResolver.query(
-                collection,
-                arrayOf(MediaStore.Audio.Media._ID),
-                selection,
-                null,
-                null
-            )
-            val mediaStoreCount = countCursor?.use { it.count } ?: 0
-            
-            // Compare the current MediaStore count with the MediaStore count at the time of the last scan
-            val lastScanCount = libraryScanPrefs.getInt("last_scan_mediastore_count", -1)
-            if (lastScanCount == -1) {
-                // Fallback: if a previous scan ran but the count was never saved (upgrade path),
-                // save it now so future checks work correctly. DO NOT compare mediaStoreCount
-                // against cachedCount here — cachedCount is the *filtered* count (after format/
-                // duration/blacklist filtering) and will almost always differ from the raw
-                // MediaStore count, causing a false-positive staleness result on every launch.
-                if (lastScan > 0L) {
-                    libraryScanPrefs.edit().putInt("last_scan_mediastore_count", mediaStoreCount).apply()
-                    Log.d(TAG, "Staleness check: saved initial MediaStore count=$mediaStoreCount (lastScan=$lastScan)")
-                } else {
-                    Log.d(TAG, "Staleness check: no previous scan found, library is stale")
-                    return true
-                }
-            } else if (mediaStoreCount != lastScanCount) {
-                Log.d(TAG, "Staleness check: MediaStore count ($mediaStoreCount) != last scan MediaStore count ($lastScanCount)")
-                return true
-            }
 
-            // 2. Check if any file has been added or modified after the last scan
+            // Check if any file has been added or modified after the last scan
             // DATE_ADDED and DATE_MODIFIED in MediaStore are in SECONDS, so we divide lastScan by 1000.
             val lastScanSeconds = lastScan / 1000L
             val staleSelection = "$selection AND (${MediaStore.Audio.Media.DATE_ADDED} > ? OR ${MediaStore.Audio.Media.DATE_MODIFIED} > ?)"

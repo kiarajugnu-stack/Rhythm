@@ -1780,7 +1780,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 delay(2000) // Debounce window
                 val lastScan = appSettings.lastScanTimestamp.value
                 val cachedCount = _songs.value.size
-                if (repository.isLibraryStale(lastScan, cachedCount)) {
+                if (repository.isLibraryStale(lastScan)) {
                     Log.d(TAG, "MediaStore changed and library is stale. Performing full refresh.")
                     performMediaStoreRefresh()
                 } else {

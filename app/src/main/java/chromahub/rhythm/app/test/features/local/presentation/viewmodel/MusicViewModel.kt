@@ -1448,37 +1448,45 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun initializeCoreDataParallel(): InitializationResult {
         return try {
-            // 1. Load songs first. This takes the longest on cold start as it scans
-            // MediaStore and populates the Room database.
-            val songs = repository.loadSongs(
-                allowedFormats = allowedFormats.value,
-                minimumBitrate = minimumBitrate.value,
-                minimumDuration = minimumDuration.value
-            )
-            
-            // 2. Load albums and artists concurrently, now that the Room database 
-            // has been populated by the songs load.
-            val albumsDeferred = viewModelScope.async(Dispatchers.IO) {
-                repository.loadAlbums()
-            }
-            val artistsDeferred = viewModelScope.async(Dispatchers.IO) {
-                repository.loadArtists()
-            }
-            
-            // Await all results
-            val albums = albumsDeferred.await()
-            val artists = artistsDeferred.await()
-            
-            if (songs.isEmpty() && albums.isEmpty() && artists.isEmpty()) {
-                Log.w(TAG, "No media found, but this might be normal on first run")
-            }
-            
-            // Update state atomically
-            _songs.value = songs
+            // Load albums and artists from Room DB (fast — returns empty on first launch)
+            val albums = repository.loadAlbums()
+            val artists = repository.loadArtists()
+
+            // Set initial state immediately so UI (splash → onboarding) is not blocked
+            _songs.value = emptyList()
             _albums.value = albums
             _artists.value = artists
-            _folderTree.value = repository.buildFolderTree(songs)
-            
+
+            if (albums.isEmpty() && artists.isEmpty()) {
+                Log.w(TAG, "No media found, but this might be normal on first run")
+            }
+
+            // Launch the full media scan in background — it will update _songs / _albums / _artists
+            // when it completes, without blocking the initial UI presentation.
+            viewModelScope.launch(Dispatchers.IO) {
+                try {
+                    val songs = repository.loadSongs(
+                        allowedFormats = allowedFormats.value,
+                        minimumBitrate = minimumBitrate.value,
+                        minimumDuration = minimumDuration.value
+                    )
+                    if (songs.isNotEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            _songs.value = songs
+                        }
+                        val freshAlbums = repository.loadAlbums()
+                        val freshArtists = repository.loadArtists()
+                        withContext(Dispatchers.Main) {
+                            _albums.value = freshAlbums
+                            _artists.value = freshArtists
+                            _folderTree.value = repository.buildFolderTree(songs)
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e(TAG, "Background media scan failed", e)
+                }
+            }
+
             InitializationResult(true)
         } catch (e: Exception) {
             Log.e(TAG, "Error loading core data", e)

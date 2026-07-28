@@ -1445,20 +1445,29 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Load core data efficiently. Songs are loaded first as they populate the 
      * Room database relationships required for Albums and Artists on a cold start.
+     * 
+     * Uses Room cache first to avoid blocking the splash screen on a full MediaStore scan.
+     * On first install (Room empty), sets empty state immediately so the splash can exit
+     * and the background scan populates data asynchronously.
      */
     private suspend fun initializeCoreDataParallel(): InitializationResult {
         return try {
-            // Load albums and artists from Room DB (fast — returns empty on first launch)
-            val albums = repository.loadAlbums()
-            val artists = repository.loadArtists()
-
-            // Set initial state immediately so UI (splash → onboarding) is not blocked
-            _songs.value = emptyList()
-            _albums.value = albums
-            _artists.value = artists
-
-            if (albums.isEmpty() && artists.isEmpty()) {
-                Log.w(TAG, "No media found, but this might be normal on first run")
+            // Try loading from Room cache first — this is fast and does NOT trigger a scan
+            val cachedSongs = repository.loadSongsFromCache()
+            
+            if (cachedSongs != null) {
+                // Room has cached data — build albums/artists from it
+                _songs.value = cachedSongs
+                _albums.value = repository.loadAlbums()
+                _artists.value = repository.loadArtists()
+                Log.d(TAG, "Loaded ${cachedSongs.size} songs from Room cache")
+            } else {
+                // Room is empty (first install or cache cleared)
+                // Set empty state immediately so splash can exit
+                Log.w(TAG, "No media in Room cache — this is normal on first install")
+                _songs.value = emptyList()
+                _albums.value = emptyList()
+                _artists.value = emptyList()
             }
 
             // Launch the full media scan in background — it will update _songs / _albums / _artists
@@ -1773,7 +1782,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         
         // Register ContentObserver for automatic MediaStore updates
-        // Use a full refresh instead of incremental scan to detect removed/re-added songs.
+        // Uses differential scan (forceRefresh=false) so the MediaScanEngine reuses existing
+        // Room data for unchanged songs — only new/modified files get fully processed.
         // Cancel any pending refresh job before scheduling a new one (debounce pattern).
         mediaStoreObserverRegisteredTimeMs = SystemClock.elapsedRealtime()
         repository.registerMediaStoreObserver {
@@ -1785,15 +1795,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             Log.d(TAG, "MediaStore changed, scheduling debounce check for refresh")
             mediaStoreRefreshJob?.cancel()
             mediaStoreRefreshJob = viewModelScope.launch {
-                delay(2000) // Debounce window
-                val lastScan = appSettings.lastScanTimestamp.value
-                val cachedCount = _songs.value.size
-                if (repository.isLibraryStale(lastScan)) {
-                    Log.d(TAG, "MediaStore changed and library is stale. Performing full refresh.")
-                    performMediaStoreRefresh()
-                } else {
-                    Log.d(TAG, "MediaStore callback received, but library is up-to-date. Skipping refresh.")
+                var lastChangeMs = SystemClock.elapsedRealtime()
+                while (true) {
+                    delay(2000)
+                    val elapsedSinceLastChange = SystemClock.elapsedRealtime() - lastChangeMs
+                    if (elapsedSinceLastChange >= 1900) {
+                        break
+                    }
+                    lastChangeMs = SystemClock.elapsedRealtime()
                 }
+                performDifferentialRefresh()
             }
         }
         
@@ -2016,38 +2027,53 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Perform incremental scan for newly added songs
      */
-    private suspend fun performIncrementalScan() {
-        Log.d(TAG, "Performing incremental scan...")
-        val lastScanTime = appSettings.lastScanTimestamp.value
-        
+    /**
+     * Performs a differential library refresh using the MediaScanEngine with
+     * forceRefresh=false. This reuses existing Room data for unchanged songs
+     * (detected via dateModified comparison) and only fully processes new or
+     * changed files. Deleted songs are also removed from the database.
+     *
+     * Unlike the old incremental scan, the result from MediaScanEngine is the
+     * COMPLETE song list, so we replace rather than append.
+     */
+    private suspend fun performDifferentialRefresh() {
+        Log.d(TAG, "Performing differential refresh...")
         try {
-            val newSongs = repository.performIncrementalScan(
-                lastScanTimestamp = lastScanTime,
+            val scannedSongs = repository.performIncrementalScan(
+                lastScanTimestamp = appSettings.lastScanTimestamp.value,
                 allowedFormats = allowedFormats.value,
                 minimumBitrate = minimumBitrate.value,
                 minimumDuration = minimumDuration.value
             )
-            if (newSongs.isNotEmpty()) {
-                Log.d(TAG, "Found ${newSongs.size} new songs, updating library")
-                
-                // Extract embedded artwork for new songs if needed
-                val losslessArtwork = appSettings.isLosslessArtworkActive.value
-                val updatedNewSongs = repository.extractEmbeddedArtworkForSongs(newSongs, losslessArtwork)
-                
-                val mergedSongs = _songs.value + updatedNewSongs
-                _songs.value = mergedSongs
-                _albums.value = repository.loadAlbums()
-                _artists.value = repository.loadArtists()
-                appSettings.setAudioMetadataExtractionCompleted(false)
-                
-                // Keep the repository's in-memory cache aligned before persisting to Room.
-                repository.updateAndPersistSongs(mergedSongs)
-                
-                // Update last scan time
-                appSettings.setLastScanTimestamp(System.currentTimeMillis())
+
+            if (scannedSongs.isEmpty()) {
+                Log.d(TAG, "Differential refresh returned empty song list")
+                return
             }
+
+            Log.d(TAG, "Differential refresh returned ${scannedSongs.size} total songs")
+
+            // Extract embedded artwork for songs that need it
+            val losslessArtwork = appSettings.isLosslessArtworkActive.value
+            val updatedSongs = repository.extractEmbeddedArtworkForSongs(scannedSongs, losslessArtwork)
+
+            // The result from performIncrementalScan is the COMPLETE song list,
+            // so we replace (not append) the in-memory state.
+            _songs.value = updatedSongs
+            _albums.value = repository.loadAlbums()
+            _artists.value = repository.loadArtists()
+            _folderTree.value = repository.buildFolderTree(updatedSongs)
+            appSettings.setAudioMetadataExtractionCompleted(false)
+
+            // Persist to Room so the cache is up to date on next cold start
+            repository.updateAndPersistSongs(updatedSongs)
+
+            // Update last scan time
+            appSettings.setLastScanTimestamp(System.currentTimeMillis())
+
+            Log.d(TAG, "Differential refresh complete: ${updatedSongs.size} songs")
         } catch (e: Exception) {
-            Log.e(TAG, "Error during incremental scan", e)
+            Log.e(TAG, "Error during differential refresh", e)
         }
     }
     

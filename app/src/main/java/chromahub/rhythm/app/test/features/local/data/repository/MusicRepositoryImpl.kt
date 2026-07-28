@@ -824,6 +824,21 @@ class MusicRepository(context: Context) {
         return normalized
     }
 
+    /**
+     * Loads songs from Room database cache WITHOUT triggering a MediaStore scan.
+     * Returns null if Room is empty (first install / cache invalidated).
+     * This is safe to call during initialization without blocking on a full scan.
+     */
+    suspend fun loadSongsFromCache(): List<Song>? = withContext(Dispatchers.IO) {
+        val diskCached = loadSongsFromRoom()
+        if (diskCached != null && diskCached.isNotEmpty()) {
+            cachedSongs = diskCached
+            cacheTimestamp = System.currentTimeMillis()
+            return@withContext diskCached
+        }
+        return@withContext null
+    }
+
     suspend fun loadSongs(
         forceRefresh: Boolean = false,
         allowedFormats: Set<String>? = null,
@@ -870,15 +885,31 @@ class MusicRepository(context: Context) {
             val diskCached = loadSongsFromRoom()
             if (diskCached != null && diskCached.isNotEmpty()) {
                 if (isLibraryStale(appSettings.lastScanTimestamp.value)) {
-                    Log.d(TAG, "Newer files found in MediaStore, invalidating Room cache and rescanning")
-                    invalidatePersistentLibraryCachesForForcedRescan()
-                    shouldForceRefresh = true
+                    // Stale detected — use differential scan (forceRefresh=false) so the
+                    // MediaScanEngine reuses existing Room data for unchanged songs and
+                    // only fully processes new/changed files while removing deleted ones.
+                    // Avoid invalidating caches or setting forceRefresh=true so the
+                    // differential mode is used instead of full reprocessing.
+                    Log.d(TAG, "Newer files found in MediaStore, proceeding with differential scan")
+                    // Store in cache so loadAlbums/loadArtists can use cached data if needed
+                    cachedSongs = diskCached
+                    cacheTimestamp = System.currentTimeMillis()
                 } else {
                     cachedSongs = diskCached
                     cacheTimestamp = System.currentTimeMillis()
                     Log.d(TAG, "Restored ${diskCached.size} songs from Room cache")
                     return@withContext diskCached
                 }
+            }
+        }
+        
+        // Bypass the in-memory cache return when stale is detected — we need to actually scan
+        if (cachedSongs != null && !shouldForceRefresh && 
+            System.currentTimeMillis() - cacheTimestamp < CACHE_VALIDITY_MS) {
+            // Only use cache if no staleness was detected above
+            if (!isLibraryStale(appSettings.lastScanTimestamp.value)) {
+                Log.d(TAG, "Returning cached songs (${cachedSongs!!.size})")
+                return@withContext cachedSongs!!
             }
         }
         

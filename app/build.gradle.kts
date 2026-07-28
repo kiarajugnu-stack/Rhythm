@@ -19,11 +19,11 @@ plugins {
 }
 
 android {
-    namespace = "chromahub.rhythm.app"
+    namespace = "chromahub.rhythm.app.test"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "chromahub.rhythm.app"
+        applicationId = "chromahub.rhythm.app.test"
         minSdk = 26
         targetSdk = 37
         
@@ -53,7 +53,7 @@ android {
     productFlavors {
         create("fdroid") {
             dimension = "distribution"
-            applicationId = "chromahub.rhythm.app"
+            applicationId = "chromahub.rhythm.app.test"
             
             // F-Droid build: Enable all features (FOSS ethos)
             buildConfigField("boolean", "ENABLE_YOUTUBE_MUSIC", "true")
@@ -69,7 +69,7 @@ android {
         
         create("github") {
             dimension = "distribution"
-            applicationId = "chromahub.rhythm.app"
+            applicationId = "chromahub.rhythm.app.test"
             
             // GitHub releases: Enable all features (same as F-Droid)
             buildConfigField("boolean", "ENABLE_YOUTUBE_MUSIC", "true")
@@ -84,17 +84,9 @@ android {
         }
     }
 
-    val signingProperties = getProperties(".config/keystore.properties")
-    val releaseSigning = if (signingProperties != null) {
-        signingConfigs.create("release") {
-            keyAlias = signingProperties.property("key_alias")
-            keyPassword = signingProperties.property("key_password")
-            storePassword = signingProperties.property("store_password")
-            storeFile = rootProject.file(signingProperties.property("store_file"))
-        }
-    } else {
-        signingConfigs.getByName("debug")
-    }
+    // Unsigned release builds: always use the default debug signing config.
+    // This avoids requiring release keystore secrets during CI/PR builds.
+    val releaseSigning = signingConfigs.getByName("debug")
 
     defaultConfig {
     }
@@ -171,13 +163,13 @@ android {
         }
     }
 
-    // ABI splits: create smaller per-architecture APKs (reduces size by ~5–10 MB each)
+    // ABI splits: produce a single APK for armeabi-v7a only
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
-            isUniversalApk = true // also keep a universal APK for IzzyOnDroid/F-Droid
+            include("armeabi-v7a")
+            isUniversalApk = false
         }
     }
 
@@ -330,14 +322,3 @@ composeCompiler {
     includeComposeMappingFile.set(false)
 }
 
-fun getProperties(fileName: String): Properties? {
-    val file = rootProject.file(fileName)
-    return if (file.exists()) {
-        Properties().also { properties ->
-            file.inputStream().use { properties.load(it) }
-        }
-    } else null
-}
-
-fun Properties.property(key: String) =
-    this.getProperty(key) ?: "$key missing"

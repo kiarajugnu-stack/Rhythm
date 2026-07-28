@@ -7,7 +7,7 @@ plugins {
 }
 
 android {
-    namespace = "chromahub.rhythm.app.macrobenchmark"
+    namespace = "chromahub.rhythm.app.test.macrobenchmark"
     compileSdk = 37
 
     compileOptions {

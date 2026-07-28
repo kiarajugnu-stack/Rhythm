@@ -5965,7 +5965,7 @@ class MusicRepository(context: Context) {
             } else {
                 MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
             }
-            val selection = "(" + MediaStore.Audio.Media.IS_MUSIC + " = 1 OR " + MediaStore.Audio.Media.MIME_TYPE + " LIKE "audio/%") AND " + MediaStore.Audio.Media.DURATION + " > 10000"
+            val selection = "(" + MediaStore.Audio.Media.IS_MUSIC + " = 1 OR " + MediaStore.Audio.Media.MIME_TYPE + " LIKE 'audio/%') AND " + MediaStore.Audio.Media.DURATION + " > 10000"
             val cursor = context.contentResolver.query(
                 collection,
                 arrayOf(MediaStore.Audio.Media._ID),

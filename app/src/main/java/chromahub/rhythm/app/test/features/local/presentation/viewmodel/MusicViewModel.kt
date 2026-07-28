@@ -327,7 +327,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     Log.d(TAG, "Received favorite change notification from service")
                     // Refresh favorite songs and playlists from settings
                     refreshFavoriteSongs()
-                    loadSavedPlaylists()
+                    viewModelScope.launch {
+                        loadSavedPlaylists()
+                    }
                 }
                 "chromahub.rhythm.app.test.action.WIDGET_TOGGLE_FAVORITE" -> {
                     Log.d(TAG, "Received favorite toggle from widget")
@@ -454,9 +456,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     // Sync the Liked playlist with the current favorite song IDs
     private suspend fun syncLikedPlaylistWithFavorites(favoriteIds: Set<String>) {
         try {
+            var likedPlaylistFound = false
+            
             // Update the Liked playlist directory without losing existing custom song order
             _playlists.value = _playlists.value.map { playlist ->
                 if (playlist.id == "1") {
+                    likedPlaylistFound = true
+                    
                     // 1. Keep all existing songs that are STILL in favorites
                     val existingSongsToKeep = playlist.songs.filter { favoriteIds.contains(it.id) }
                     
@@ -484,6 +490,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     playlist
                 }
+            }
+            
+            if (!likedPlaylistFound) {
+                Log.d(TAG, "Liked playlist not yet loaded from Room, skipping save to avoid overwriting persisted data")
+                return
             }
             
             // Save updated playlists to appSettings
@@ -2897,10 +2908,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     
-    private fun loadSavedPlaylists() {
-        viewModelScope.launch(Dispatchers.IO) {
-            loadSavedPlaylistsInternal()
-        }
+    private suspend fun loadSavedPlaylists() {
+        loadSavedPlaylistsInternal()
     }
 
     private suspend fun loadSavedPlaylistsInternal() {

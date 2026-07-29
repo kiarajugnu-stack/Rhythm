@@ -410,11 +410,11 @@ fun LibraryScreen(
             val layoutInfo = tabRowState.layoutInfo
             val itemInfo = layoutInfo.visibleItemsInfo.find { it.index == selectedTabIndex }
             if (itemInfo != null) {
-                val viewportCenter = layoutInfo.viewportEndOffset / 2
-                val itemCenter = itemInfo.offset + itemInfo.size / 2
-                val scrollNeeded = itemCenter - viewportCenter
-                if (abs(scrollNeeded) > 2) {
-                    tabRowState.animateScrollBy(scrollNeeded.toFloat())
+                val viewportWidth = layoutInfo.viewportEndOffset
+                val itemWidth = itemInfo.size
+                val targetScrollOffset = maxOf(0, (viewportWidth - itemWidth) / 2)
+                if (abs(itemInfo.offset - targetScrollOffset) > 2) {
+                    tabRowState.animateScrollToItem(selectedTabIndex, scrollOffset = targetScrollOffset)
                 }
             }
         }

@@ -263,8 +263,8 @@ class MainActivity : AppCompatActivity() {
                     Box(modifier = Modifier.fillMaxSize()) {
                         AnimatedVisibility(
                             visible = !showSplash,
-                            enter = fadeIn(animationSpec = tween(1000, easing = androidx.compose.animation.core.EaseOutCubic)) + 
-                                   scaleIn(initialScale = 0.92f, animationSpec = tween(1000, easing = androidx.compose.animation.core.EaseOutCubic)),
+                            enter = fadeIn(animationSpec = tween(400, easing = androidx.compose.animation.core.EaseOutCubic)) + 
+                                   scaleIn(initialScale = 0.96f, animationSpec = tween(400, easing = androidx.compose.animation.core.EaseOutCubic)),
                         ) {
                             PermissionHandler(
                                 onPermissionsGranted = {
@@ -288,7 +288,7 @@ class MainActivity : AppCompatActivity() {
                         
                         AnimatedVisibility(
                             visible = showSplash,
-                            exit = fadeOut(animationSpec = tween(1000, easing = androidx.compose.animation.core.EaseInCubic))
+                            exit = fadeOut(animationSpec = tween(300, easing = androidx.compose.animation.core.EaseInCubic))
                         ) {
                             SplashScreen(
                                 musicViewModel = musicViewModel,
@@ -341,7 +341,7 @@ class MainActivity : AppCompatActivity() {
 
                         LaunchedEffect(scanProgress.stage) {
                             if (scanProgress.stage is ScanPhase.Complete && showMediaScanLoader) {
-                                delay(2000)
+                                delay(500)
                                 showMediaScanLoader = false
                                 appSettings.setInitialMediaScanCompleted(true)
                             }

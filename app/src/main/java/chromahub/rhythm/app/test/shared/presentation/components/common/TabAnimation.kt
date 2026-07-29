@@ -49,16 +49,16 @@ fun TabAnimation(
     val scale = remember { Animatable(1f) }
     val offsetX = remember { Animatable(0f) }
 
-    val animationSpec = tween<Float>(durationMillis = 250, easing = FastOutSlowInEasing)
+    val animationSpec = tween<Float>(durationMillis = 150, easing = FastOutSlowInEasing)
 
     val backgroundColor by animateColorAsState(
         targetValue = if (isSelected) selectedColor else unselectedColor,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = tween(durationMillis = 120),
         label = "Tab Background Color"
     )
     val contentColor by animateColorAsState(
         targetValue = if (isSelected) onSelectedColor else onUnselectedColor,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = tween(durationMillis = 120),
         label = "Tab Content Color"
     )
 

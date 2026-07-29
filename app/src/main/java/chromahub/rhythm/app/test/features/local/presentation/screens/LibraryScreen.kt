@@ -390,8 +390,34 @@ fun LibraryScreen(
     
 
     
+    // Use targetPage for immediate tab indicator updates during swiping
+    val effectivePage by remember {
+        derivedStateOf { pagerState.targetPage.let { if (it != -1) it else pagerState.currentPage } }
+    }
+
+    // Update selectedTabIndex as soon as a swipe starts (via targetPage)
+    LaunchedEffect(effectivePage) {
+        if (selectedTabIndex != effectivePage) {
+            selectedTabIndex = effectivePage
+        }
+    }
+
+    // Scroll tab row to center the selected tab (with centering offset)
     LaunchedEffect(selectedTabIndex) {
         tabRowState.animateScrollToItem(selectedTabIndex)
+        // Only center after the swipe settles (pager not in progress)
+        if (!pagerState.isScrollInProgress) {
+            val layoutInfo = tabRowState.layoutInfo
+            val itemInfo = layoutInfo.visibleItemsInfo.find { it.index == selectedTabIndex }
+            if (itemInfo != null) {
+                val viewportCenter = layoutInfo.viewportEndOffset / 2
+                val itemCenter = itemInfo.offset + itemInfo.size / 2
+                val scrollNeeded = itemCenter - viewportCenter
+                if (abs(scrollNeeded) > 2) {
+                    tabRowState.animateScrollBy(scrollNeeded.toFloat())
+                }
+            }
+        }
     }
     
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
@@ -583,18 +609,10 @@ fun LibraryScreen(
         }
     } else null
 
+    // Animate pager only on programmatic tab changes (not during user swipes)
     LaunchedEffect(selectedTabIndex) {
-        if (selectedTabIndex != pagerState.currentPage) {
+        if (selectedTabIndex != pagerState.currentPage && !pagerState.isScrollInProgress) {
             pagerState.animateScrollToPage(selectedTabIndex)
-        }
-    }
-    
-
-
-    LaunchedEffect(pagerState.currentPage, pagerState.isScrollInProgress) {
-        if (!pagerState.isScrollInProgress && selectedTabIndex != pagerState.currentPage) {
-            selectedTabIndex = pagerState.currentPage
-            tabRowState.animateScrollToItem(pagerState.currentPage)
         }
     }
 

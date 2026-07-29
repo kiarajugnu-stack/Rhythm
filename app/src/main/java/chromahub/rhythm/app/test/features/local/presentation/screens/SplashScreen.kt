@@ -246,10 +246,10 @@ fun SplashScreen(
             exitSplash = true
 
             launch {
-                exitScale.animateTo(0.9f, animationSpec = tween(400))
+                exitScale.animateTo(0.95f, animationSpec = tween(200))
             }
             launch {
-                exitAlpha.animateTo(0f, animationSpec = tween(400))
+                exitAlpha.animateTo(0f, animationSpec = tween(200))
             }
 
             // Notify host right away. The activity/host can decide whether to keep

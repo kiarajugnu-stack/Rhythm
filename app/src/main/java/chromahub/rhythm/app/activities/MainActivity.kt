@@ -346,8 +346,8 @@ class MainActivity : AppCompatActivity() {
                     Box(modifier = Modifier.fillMaxSize()) {
                         AnimatedVisibility(
                             visible = isInitialized,
-                            enter = fadeIn(animationSpec = tween(1000, easing = androidx.compose.animation.core.EaseOutCubic)) + 
-                                   scaleIn(initialScale = 0.92f, animationSpec = tween(1000, easing = androidx.compose.animation.core.EaseOutCubic)),
+                            enter = fadeIn(animationSpec = tween(400, easing = androidx.compose.animation.core.EaseOutCubic)) +
+                                   scaleIn(initialScale = 0.96f, animationSpec = tween(400, easing = androidx.compose.animation.core.EaseOutCubic)),
                         ) {
                             PermissionHandler(
                                 onPermissionsGranted = {
@@ -548,7 +548,7 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 } else if (stage is ScanPhase.Complete) {
                                     if (showMediaScanLoader) {
-                                        delay(2000)
+                                        delay(500)
                                         showMediaScanLoader = false
                                         appSettings.setInitialMediaScanCompleted(true)
                                     }

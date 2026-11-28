@@ -63,19 +63,23 @@ jobs:
       run: ./gradlew assembleGithubRelease assembleGithubDebug
 
     - name: Generate build info
-      if: github.event_name == 'pull_request'
+      if: always()
       run: |
         echo "Build completed at: $(date)" > build_info.txt
         echo "Commit: ${{ github.sha }}" >> build_info.txt
-        echo "Branch: ${{ github.head_ref }}" >> build_info.txt
+        echo "Branch: ${{ github.ref_name }}" >> build_info.txt
 
-    - name: Upload PR artifacts
-      if: github.event_name == 'pull_request'
+    # Upload on every run (not only pull requests) so a pushed build is downloadable from the
+    # Actions run. APKs are signed with the release keystore when it exists, else with the debug
+    # config, so no certificate or sign key is required to get an installable artifact.
+    - name: Upload build artifacts
+      if: always()
       uses: actions/upload-artifact@v7
       with:
-        name: rhythm-pr-${{ github.event.pull_request.number }}
+        name: rhythm-apk-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
         path: |
           app/build/outputs/apk/github/release/*.apk
           app/build/outputs/apk/github/debug/*.apk
           build_info.txt
         retention-days: 14
+        if-no-files-found: warn

@@ -102,15 +102,25 @@ android {
         }
     }
 
+    // Signing is optional: every build type must still be produced on machines and CI runners that
+    // have no keystore or sign key. When .config/keystore.properties is missing, or it points at a
+    // keystore file that does not exist, fall back to the debug signing config so `assemble` keeps
+    // emitting an installable APK instead of failing with "Keystore file not found".
     val signingProperties = getProperties(".config/keystore.properties")
-    val releaseSigning = if (signingProperties != null) {
+    val signingStoreFile = signingProperties
+        ?.getProperty("store_file")
+        ?.takeIf { it.isNotBlank() }
+        ?.let { rootProject.file(it) }
+        ?.takeIf { it.exists() }
+    val releaseSigning = if (signingProperties != null && signingStoreFile != null) {
         signingConfigs.create("release") {
             keyAlias = signingProperties.property("key_alias")
             keyPassword = signingProperties.property("key_password")
             storePassword = signingProperties.property("store_password")
-            storeFile = rootProject.file(signingProperties.property("store_file"))
+            storeFile = signingStoreFile
         }
     } else {
+        logger.lifecycle("No release keystore found; using the debug signing config.")
         signingConfigs.getByName("debug")
     }
 

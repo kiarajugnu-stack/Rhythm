@@ -149,6 +149,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
     private var audioEffectsInitJob: Job? = null
     private var equalizerVolumeTransitionJob: Job? = null
     private var equalizerVolumeRestoreTarget: Float? = null
+    private var equalizerVolumeGuardGeneration: Int = 0
     @Volatile
     private var pendingAudioEffectsSessionId: Int = 0
     @Volatile
@@ -1395,7 +1396,14 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             return setEqualizerEnabledSafe(true)
         }
 
-        val restoreVolume = equalizerVolumeRestoreTarget ?: player.volume
+        // A cancelled guard run can leave player.volume ducked at 0f, so the live volume is not a
+        // trustworthy restore target. Prefer a pending target, then the engine's user volume
+        // (kept while internal ducking is active), and only then the live volume.
+        val pendingRestoreTarget = equalizerVolumeRestoreTarget
+        val engineUserVolume = if (::rhythmPlayerEngine.isInitialized) rhythmPlayerEngine.getUserVolume() else 0f
+        val restoreVolume = pendingRestoreTarget
+            ?: engineUserVolume.takeIf { it > 0f }
+            ?: player.volume
         if (restoreVolume <= 0f) {
             if (!enabled) {
                 withEqualizerSafe("set flat bands on disable", Unit) { eq ->
@@ -1411,6 +1419,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
         equalizerVolumeTransitionJob?.cancel()
         equalizerVolumeRestoreTarget = restoreVolume
+        // Only the newest guard run may publish or clear the shared restore state. A cancelled run
+        // must not wipe the state its successor is relying on, otherwise the next run reads the
+        // already-ducked volume as its target and the player stays muted.
+        val guardGeneration = ++equalizerVolumeGuardGeneration
 
         // Flag internal volume adjustment so engine doesn't overwrite userVolume with ducked values
         rhythmPlayerEngine.isInternalVolumeAdjustment = true
@@ -1458,10 +1470,17 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     delay(EQ_TOGGLE_RAMP_STEP_DELAY_MS)
                 }
             } finally {
-                if (equalizerVolumeRestoreTarget == restoreVolume) {
+                if (guardGeneration == equalizerVolumeGuardGeneration) {
                     equalizerVolumeRestoreTarget = null
+                    // Never leave the player ducked: a cancelled ramp, a failed enable or an early
+                    // exit must not latch the output at silence while the session reports playing.
+                    runCatching {
+                        if (player.volume < restoreVolume) {
+                            player.volume = restoreVolume
+                        }
+                    }
+                    rhythmPlayerEngine.isInternalVolumeAdjustment = false
                 }
-                rhythmPlayerEngine.isInternalVolumeAdjustment = false
             }
         }
 

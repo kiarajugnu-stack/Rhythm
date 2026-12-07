@@ -1381,6 +1381,35 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
     }
 
+    /**
+     * Whether the platform (AudioFlinger session) Equalizer has to be attached at all.
+     *
+     * Rhythm's own DSP (Double-precision PEQ, bass boost, spatialization, mono, ViPER) runs
+     * in-process, so the session effect is only needed when the user actually uses the platform
+     * EQ. Keeping an idle effect attached (and "enabled" at flat bands) makes some OEM audio
+     * HALs - Samsung's SoundAlive/DAP on Bluetooth A2DP routes in particular - attenuate or mute
+     * the whole session, which leaves playback silent while the AudioTrack keeps running, and
+     * only the constant volume writes of a crossfade make any audio come through.
+     */
+    private fun shouldAttachPlatformEqualizer(): Boolean {
+        if (!::appSettings.isInitialized) return false
+        if (appSettings.audioRoutingMode.value == "app") return false
+        if (appSettings.presetsPrefs.doublePrecisionPeqEnabled.value) return false
+        return appSettings.equalizerEnabled.value
+    }
+
+    private fun releasePlatformEqualizer(reason: String) {
+        val eq = equalizer ?: return
+        equalizer = null
+        try {
+            runCatching { eq.enabled = false }
+            eq.release()
+            Log.d(TAG, "Platform equalizer detached ($reason)")
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to release platform equalizer ($reason)", e)
+        }
+    }
+
     private fun setEqualizerEnabledWithVolumeGuard(enabled: Boolean): Boolean {
         if (!::player.isInitialized || !player.isPlaying) {
             if (!enabled) {
@@ -3770,9 +3799,15 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         try {
             isInitializingAudioEffects = true
             val shouldEnableEqualizer = appSettings.equalizerEnabled.value
-            Log.d(TAG, "Initializing audio effects with session ID: $audioSessionId (current: $currentAudioEffectsSessionId, EQ enabled: $shouldEnableEqualizer)")
+            val attachPlatformEqualizer = shouldAttachPlatformEqualizer()
+            Log.d(TAG, "Initializing audio effects with session ID: $audioSessionId (current: $currentAudioEffectsSessionId, EQ enabled: $shouldEnableEqualizer, platform EQ: $attachPlatformEqualizer)")
 
-            if (equalizer == null || currentAudioEffectsSessionId != audioSessionId) {
+            if (!attachPlatformEqualizer) {
+                // Nothing on this session needs a platform effect. Detaching it avoids OEM HALs
+                // muting the session on routes such as Bluetooth A2DP (see the helper's docs).
+                releasePlatformEqualizer("not needed by current settings")
+                currentAudioEffectsSessionId = audioSessionId
+            } else if (equalizer == null || currentAudioEffectsSessionId != audioSessionId) {
                 try {
                     equalizer?.release()
                     equalizer = null
@@ -3784,14 +3819,14 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
                 try {
                     equalizer = android.media.audiofx.Equalizer(0, audioSessionId).apply {
-                        enabled = true
+                        enabled = shouldEnableEqualizer
                     }
                     currentAudioEffectsSessionId = audioSessionId
-                    Log.d(TAG, "Equalizer initialized with ${equalizer?.numberOfBands} bands for session $audioSessionId")
+                    Log.d(TAG, "Equalizer initialized with ${equalizer?.numberOfBands} bands for session $audioSessionId (enabled=$shouldEnableEqualizer)")
                 } catch (e: Exception) {
                     Log.w(TAG, "Equalizer is not available on this device: ${e.message}")
                     equalizer = null
-                    currentAudioEffectsSessionId = 0
+                    currentAudioEffectsSessionId = audioSessionId
                 }
             } else {
                 Log.d(TAG, "Equalizer already active for session $audioSessionId, skipping recreation")
@@ -3822,6 +3857,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     }
                 }
                 setEqualizerEnabledSafe(false)
+                releasePlatformEqualizer("bit-perfect routing")
                 rhythmBassBoostProcessor?.setEnabled(false)
                 rhythmSpatializationProcessor?.setEnabled(false)
                 rhythmMonoAudioProcessor?.setEnabled(false)
@@ -3833,44 +3869,34 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             rhythmViperProcessor?.setForcedBypass(false)
             syncParametricEqFromSettings()
 
-            if (equalizer != null) {
-                val shouldBeEnabled = appSettings.equalizerEnabled.value
-                Log.d(TAG, "Loading saved effects - EQ should be enabled: $shouldBeEnabled")
-                
-                if (shouldBeEnabled) {
-                    val pending = pendingEqualizerLevels
-                    if (pending != null) {
-                        pendingEqualizerLevels = null
-                        applyEqualizerPreset(pending)
-                    } else {
-                        val bandLevelsString = appSettings.equalizerBandLevels.value
-                        val bandLevels = bandLevelsString.split(",").mapNotNull { it.toFloatOrNull() }
-                        if (bandLevels.isNotEmpty()) {
-                            applyEqualizerPreset(bandLevels.toFloatArray())
-                        }
-                    }
-                    // Enable equalizer AFTER applying levels to avoid audio glitches
-                    setEqualizerEnabledSafe(true)
-                } else {
+            val shouldBeEnabled = appSettings.equalizerEnabled.value
+            Log.d(TAG, "Loading saved effects - EQ should be enabled: $shouldBeEnabled")
+
+            if (shouldBeEnabled && equalizer != null) {
+                val pending = pendingEqualizerLevels
+                if (pending != null) {
                     pendingEqualizerLevels = null
-                    // Zero all bands — don't disable hardware EQ to avoid AudioFlinger DSP burst
-                    withEqualizerSafe("set flat bands on load", Unit) { eq ->
-                        val numberOfBands = eq.numberOfBands.toInt()
-                        for (i in 0 until numberOfBands) {
-                            eq.setBandLevel(i.toShort(), 0)
-                        }
+                    applyEqualizerPreset(pending)
+                } else {
+                    val bandLevelsString = appSettings.equalizerBandLevels.value
+                    val bandLevels = bandLevelsString.split(",").mapNotNull { it.toFloatOrNull() }
+                    if (bandLevels.isNotEmpty()) {
+                        applyEqualizerPreset(bandLevels.toFloatArray())
                     }
-                    // Keep hardware EQ enabled — software controls the "off" state via flat bands
-                    setEqualizerEnabledSafe(true)
                 }
-                
+                // Enable equalizer AFTER applying levels to avoid audio glitches
+                setEqualizerEnabledSafe(true)
+
                 val actualState = getEqualizerEnabledSafe()
                 if (!actualState) {
                     Log.w(TAG, "EQ was unexpectedly disabled after load, re-enabling")
                     setEqualizerEnabledSafe(true)
                 }
+            } else if (equalizer != null) {
+                pendingEqualizerLevels = null
+                releasePlatformEqualizer("equalizer disabled in settings")
             } else {
-                Log.w(TAG, "Cannot load saved equalizer settings: equalizer is null")
+                Log.d(TAG, "No platform equalizer attached (disabled or handled by Rhythm DSP)")
             }
             
             // Load Rhythm bass boost settings
@@ -3933,10 +3959,21 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
 
         if (enabled && equalizer == null) {
-            Log.w(TAG, "Attempting to enable equalizer but equalizer is null. Will reinitialize.")
-            // Try to initialize if we have a valid session ID
-            if (getPlayerAudioSessionId() != 0) {
-                initializeAudioEffects()
+            // The platform effect is only attached while it is actually used, so create it here
+            // synchronously instead of waiting for the async initialization round-trip.
+            val sessionId = getPlayerAudioSessionId()
+            if (sessionId != 0) {
+                try {
+                    equalizer = android.media.audiofx.Equalizer(0, sessionId).apply {
+                        this.enabled = false
+                    }
+                    currentAudioEffectsSessionId = sessionId
+                    Log.d(TAG, "Platform equalizer attached on demand for session $sessionId")
+                } catch (e: Exception) {
+                    Log.w(TAG, "Equalizer is not available on this device: ${e.message}")
+                    equalizer = null
+                    initializeAudioEffects()
+                }
             } else {
                 Log.e(TAG, "Cannot enable equalizer: invalid audio session ID")
                 return
@@ -3958,7 +3995,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             }
         } else {
             val actualState = setEqualizerEnabledWithVolumeGuard(false)
-            Log.d(TAG, "Equalizer disabled (hardware kept enabled with flat bands to avoid DSP burst)")
+            // Zero the bands while ducked, then remove the session effect entirely. Leaving an
+            // idle platform effect attached mutes the stream on some OEM Bluetooth HALs.
+            releasePlatformEqualizer("equalizer disabled by user")
+            Log.d(TAG, "Equalizer disabled and platform effect detached (actual state: $actualState)")
         }
     }
     
@@ -4065,6 +4105,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 return
             }
             if (equalizer == null) {
+                if (!shouldAttachPlatformEqualizer()) {
+                    Log.d(TAG, "Platform equalizer not attached, ignoring preset (Rhythm DSP handles EQ)")
+                    return
+                }
                 Log.w(TAG, "Equalizer is null when applying preset, queuing pending levels and ensuring init")
                 pendingEqualizerLevels = levels.copyOf()
                 if (getPlayerAudioSessionId() != 0) {

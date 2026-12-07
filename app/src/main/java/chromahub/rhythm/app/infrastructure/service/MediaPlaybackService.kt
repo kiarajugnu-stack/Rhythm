@@ -1410,6 +1410,27 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
     }
 
+    /**
+     * Attaches the platform equalizer to [sessionId]. Returns true once the effect exists.
+     * Synchronous on purpose: callers apply band levels and toggle it immediately afterwards.
+     */
+    private fun attachPlatformEqualizerIfPossible(sessionId: Int, enable: Boolean): Boolean {
+        if (sessionId == 0) return false
+        return try {
+            equalizer = android.media.audiofx.Equalizer(0, sessionId).apply {
+                this.enabled = enable
+            }
+            currentAudioEffectsSessionId = sessionId
+            Log.d(TAG, "Platform equalizer attached for session $sessionId (enabled=$enable)")
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Equalizer is not available on this device: ${e.message}")
+            equalizer = null
+            currentAudioEffectsSessionId = sessionId
+            false
+        }
+    }
+
     private fun setEqualizerEnabledWithVolumeGuard(enabled: Boolean): Boolean {
         if (!::player.isInitialized || !player.isPlaying) {
             if (!enabled) {
@@ -2103,7 +2124,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     if (enabled) {
                         Log.w(TAG, "Equalizer state verification failed. Requested: $enabled, Actual: $actualState")
                     } else {
-                        Log.d(TAG, "Equalizer hardware kept enabled (software off) to avoid DSP burst")
+                        Log.d(TAG, "Equalizer disabled and platform effect detached")
                     }
                 }
             }
@@ -3817,16 +3838,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     Log.w(TAG, "Error releasing existing equalizer: ${e.message}")
                 }
 
-                try {
-                    equalizer = android.media.audiofx.Equalizer(0, audioSessionId).apply {
-                        enabled = shouldEnableEqualizer
-                    }
-                    currentAudioEffectsSessionId = audioSessionId
+                if (attachPlatformEqualizerIfPossible(audioSessionId, enable = shouldEnableEqualizer)) {
                     Log.d(TAG, "Equalizer initialized with ${equalizer?.numberOfBands} bands for session $audioSessionId (enabled=$shouldEnableEqualizer)")
-                } catch (e: Exception) {
-                    Log.w(TAG, "Equalizer is not available on this device: ${e.message}")
-                    equalizer = null
-                    currentAudioEffectsSessionId = audioSessionId
                 }
             } else {
                 Log.d(TAG, "Equalizer already active for session $audioSessionId, skipping recreation")
@@ -3872,25 +3885,35 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             val shouldBeEnabled = appSettings.equalizerEnabled.value
             Log.d(TAG, "Loading saved effects - EQ should be enabled: $shouldBeEnabled")
 
-            if (shouldBeEnabled && equalizer != null) {
-                val pending = pendingEqualizerLevels
-                if (pending != null) {
-                    pendingEqualizerLevels = null
-                    applyEqualizerPreset(pending)
-                } else {
-                    val bandLevelsString = appSettings.equalizerBandLevels.value
-                    val bandLevels = bandLevelsString.split(",").mapNotNull { it.toFloatOrNull() }
-                    if (bandLevels.isNotEmpty()) {
-                        applyEqualizerPreset(bandLevels.toFloatArray())
-                    }
+            if (shouldBeEnabled) {
+                // The effect is only attached while it is in use, so re-attach it here when the
+                // routing mode (Bit-Perfect -> Standard) or the player session changed.
+                if (equalizer == null && shouldAttachPlatformEqualizer()) {
+                    attachPlatformEqualizerIfPossible(getPlayerAudioSessionId(), enable = false)
                 }
-                // Enable equalizer AFTER applying levels to avoid audio glitches
-                setEqualizerEnabledSafe(true)
 
-                val actualState = getEqualizerEnabledSafe()
-                if (!actualState) {
-                    Log.w(TAG, "EQ was unexpectedly disabled after load, re-enabling")
+                if (equalizer != null) {
+                    val pending = pendingEqualizerLevels
+                    if (pending != null) {
+                        pendingEqualizerLevels = null
+                        applyEqualizerPreset(pending)
+                    } else {
+                        val bandLevelsString = appSettings.equalizerBandLevels.value
+                        val bandLevels = bandLevelsString.split(",").mapNotNull { it.toFloatOrNull() }
+                        if (bandLevels.isNotEmpty()) {
+                            applyEqualizerPreset(bandLevels.toFloatArray())
+                        }
+                    }
+                    // Enable equalizer AFTER applying levels to avoid audio glitches
                     setEqualizerEnabledSafe(true)
+
+                    val actualState = getEqualizerEnabledSafe()
+                    if (!actualState) {
+                        Log.w(TAG, "EQ was unexpectedly disabled after load, re-enabling")
+                        setEqualizerEnabledSafe(true)
+                    }
+                } else {
+                    Log.w(TAG, "Cannot attach platform equalizer for the current session")
                 }
             } else if (equalizer != null) {
                 pendingEqualizerLevels = null
@@ -3962,20 +3985,12 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             // The platform effect is only attached while it is actually used, so create it here
             // synchronously instead of waiting for the async initialization round-trip.
             val sessionId = getPlayerAudioSessionId()
-            if (sessionId != 0) {
-                try {
-                    equalizer = android.media.audiofx.Equalizer(0, sessionId).apply {
-                        this.enabled = false
-                    }
-                    currentAudioEffectsSessionId = sessionId
-                    Log.d(TAG, "Platform equalizer attached on demand for session $sessionId")
-                } catch (e: Exception) {
-                    Log.w(TAG, "Equalizer is not available on this device: ${e.message}")
-                    equalizer = null
-                    initializeAudioEffects()
-                }
-            } else {
+            if (sessionId == 0) {
                 Log.e(TAG, "Cannot enable equalizer: invalid audio session ID")
+                return
+            }
+            if (!attachPlatformEqualizerIfPossible(sessionId, enable = false)) {
+                initializeAudioEffects()
                 return
             }
         }
